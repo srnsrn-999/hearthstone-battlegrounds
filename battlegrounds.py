@@ -300,10 +300,56 @@ class UpgradePolicy:
                        for i in (-1,0,1) for j in (-1,0,1))
         return difference>0.14*(self.first.sum()+fee.sum())
 
+def blank_point(im):
+    # Leave room for the cropped sides of a 4:3 client.
+    for x,y in ((200,145),(200,865),(285,345),(285,780)):
+        patch=np.asarray(im.crop((x-25,y-20,x+25,y+20)))
+        if patch.std((0,1)).max()<10 and patch.mean()<115:return x,y
+
+def new_quest(im):
+    def colors(box):
+        return np.asarray(im.crop(box),dtype=np.int16).transpose(2,0,1)
+    r,g,b=colors((715,210,1210,270))
+    if ((r>155)&(r>g)&(g>b+25)).mean()<.30:return False
+    r,g,b=colors((720,270,1200,305))
+    if ((b>175)&(b>r+45)).mean()<.10:return False
+    # Check the card background and crown, independent of task text or progress.
+    for x in (595,960,1325):
+        r,g,b=colors((x-125,400,x+125,670))
+        if ((r>155)&(r>g)&(g>b+25)).mean()>.4 and ((r>95)&(b>65)&(g<70)).mean()>.018:
+            return True
+    return False
+
+def task_action(im,after):
+    if new_quest(im):name='关闭新任务'
+    elif after and locate(im,('quest',738,776,58,41,30,160))[0]<18:name='关闭任务进度'
+    else:return
+    point=blank_point(im)
+    if point:return name,point,None
+
+class IdlePage:
+    def __init__(self):
+        self.ref=None
+
+    def check(self,win,im,now):
+        sample=np.asarray(im.resize((64,36)),dtype=np.int16)
+        if self.ref is None or self.win!=win or np.abs(sample-self.ref).mean()>3:
+            self.ref,self.win,self.since=sample,win,now
+            return
+        if now-self.since<25 or sample.std()<12:return
+        point=blank_point(im)
+        if not point or shop(im) or time_shop(im):return
+        if locate(im,('queue',970,195,100,24,32,38))[0]<25:return
+        if locate(im,('choose',963,134,140,20,22,55))[0]<28 or discover(im):return
+        # A colored leaderboard indicates an active battleground.
+        strip=sample[7:30,5:10]
+        if (np.ptp(strip,axis=2)>75).mean()>.18:return
+        return '页面停滞点空白',point,None
+
 def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=None):
     if result(im):return ('关闭结算',(964,661),None)
-    if after and locate(im,('quest',738,776,58,41,30,160))[0]<18:
-        return ('关闭任务进度',(962,660),None)
+    task=task_action(im,after)
+    if task:return task
     pt=find_start(im)
     if pt:return ('开始',pt,None)
     if not play:return
@@ -401,6 +447,7 @@ def run(mode,limit):
     lobby_since=None
     sell=(ROOT/'允许卖随从.txt').is_file()
     if play:say('优先购买随从，自动刷新。满场卖最右随从'+('已开启' if sell else '已关闭'))
+    idle=IdlePage()
     started=heartbeat=time.monotonic()
     while True:
         try:
@@ -413,12 +460,16 @@ def run(mode,limit):
             im=io.capture(win) if win else None
             if im is None or io.window()!=win:
                 last=None
+                idle=IdlePage()
                 if now>=heartbeat:
                     say('等待游戏窗口或有效画面，已暂停')
                     heartbeat=now+8
                 continue
             blocked={key:until for key,until in blocked.items() if until>now}
             action=plan(im,play,after,now-upgraded>4,blocked,sell,policy)
+            if action:idle=IdlePage()
+            elif mode in ('play','background','auto'):
+                action=idle.check(win,im,now)
             if not action or action[0]!='开始':lobby_since=None
             if action and key_for(action) in blocked:action=None
             if not action:
@@ -438,6 +489,17 @@ def run(mode,limit):
             if mode=='preview':
                 say('预览识别到 '+name+'，屏幕坐标 '+str(screen(win,*src)))
                 return
+            if name in ('关闭新任务','关闭任务进度','页面停滞点空白'):
+                fresh=io.capture(win) if io.window()==win else None
+                if fresh is None:continue
+                check=idle.check(win,fresh,now) if name=='页面停滞点空白' else task_action(fresh,after)
+                if check!=action:continue
+                idle=IdlePage()
+                if io.perform(win,src):
+                    say(name+'，已点空白处 '+str(src))
+                    blocked[key_for(action)]=time.monotonic()+5
+                    time.sleep(1)
+                continue
             if mode=='start' and name!='开始':continue
             if name=='开始':
                 if locked:
@@ -466,7 +528,7 @@ def run(mode,limit):
                     if mode=='start':return
                     previous=None
                     # Wait for visible confirmation even if the user switched windows.
-                    deadline=time.monotonic()+90
+                    deadline=time.monotonic()+12
                     while time.monotonic()<deadline:
                         time.sleep(.5)
                         active=io.window()
@@ -475,6 +537,9 @@ def run(mode,limit):
                         if locate(frame,('queue',970,195,100,24,32,38))[0]<20:
                             outcome='queue'
                             break
+                        if new_quest(frame):
+                            outcome='task'
+                            break
                         if choose(frame) or shop(frame) or result(frame):
                             outcome='game'
                             break
@@ -482,6 +547,9 @@ def run(mode,limit):
                         say('未确认进入对局，继续等待可识别画面')
                         blocked[key_for(action)]=time.monotonic()+10
                         continue
+                if outcome=='task':
+                    blocked[key_for(action)]=time.monotonic()+10
+                    continue
                 count+=1
                 locked=True
                 after=False
@@ -492,7 +560,7 @@ def run(mode,limit):
                 say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
                 if mode=='start':return
                 continue
-            if name not in ('关闭结算','关闭任务进度') and not locked:
+            if name!='关闭结算' and not locked:
                 locked=True
                 after=False
                 count+=1
@@ -564,6 +632,7 @@ def run(mode,limit):
         except (Exception,SystemExit) as exc:
             if isinstance(exc,SystemExit) and exc.code!='目标在游戏窗口之外，已停止':raise
             last=None
+            idle=IdlePage()
             if previous:
                 blocked[key_for(previous)]=time.monotonic()+10
                 previous=None
