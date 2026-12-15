@@ -62,13 +62,39 @@ def lit_button(im,mark):
         return x,y
 
 def discover(im):
-    if locate(im,('discover',964,155,101,22,85,80))[0]>28:return
+    return locate(im,('discover',964,155,101,22,85,80))[0]<=28
+
+def discovery_confirm(im):
+    # Search only below the cards, away from the blue Hide button on the left.
+    r,g,b=np.asarray(im.crop((900,740,1020,995)),dtype=np.int16).transpose(2,0,1)
+    blue=(b>185)&(b>r+42)&(g>140)
+    if blue.sum()<1500:return
+    score,point=locate(im,('confirm',965,856,62,20,95,125))
+    if score>30:return
+    x,y=point
+    r,g,b=np.asarray(im.crop((x-56,y-19,x+56,y+19)),dtype=int).transpose(2,0,1)
+    if ((b>185)&(b>r+42)&(g>140)).mean()>.38:return point
+
+def discovery_cards(im):
     r,g,b=np.asarray(im.crop((0,380,1920,626)),dtype=np.int16).transpose(2,0,1)
     edge=((g>175)&(g>r+50)&(g>b+45)).sum(0)>100
     runs=np.split(np.flatnonzero(edge),np.flatnonzero(np.diff(np.flatnonzero(edge))>6)+1)
     bars=[int(np.median(a)) for a in runs if len(a)>=4]
     choices=[(a+b)//2 for a,b in zip(bars,bars[1:]) if 235<b-a<360]
-    if len(choices)>=2:return min(choices,key=lambda x:abs(x-960)),495
+    return sorted(choices,key=lambda x:abs(x-960))
+
+def discovery_action(im,recent=False,alternate=False):
+    visible=discover(im)
+    if visible or recent:
+        confirm=discovery_confirm(im)
+        if confirm:return ('确认发现',confirm,None)
+    if visible:
+        cards=discovery_cards(im)
+        if cards:
+            x=cards[1] if alternate and len(cards)>1 else cards[0]
+            return ('发现选择',(x,495),None)
+        # The header can appear before the cards. Never act on the shop behind it.
+        return ('等待发现',None,None)
 
 def time_shop(im):
     return (locate(im,('clock',1040,245,30,25,24,22))[0]<23 and
@@ -346,7 +372,7 @@ class IdlePage:
         if (np.ptp(strip,axis=2)>75).mean()>.18:return
         return '页面停滞点空白',point,None
 
-def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=None):
+def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=None,recent=False):
     if result(im):return ('关闭结算',(964,661),None)
     task=task_action(im,after)
     if task:return task
@@ -355,8 +381,8 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=
     if not play:return
     hero=choose(im,blocked)
     if hero:return hero
-    choice=discover(im)
-    if choice:return ('发现选择',choice,None)
+    choice=discovery_action(im,recent)
+    if choice:return None if choice[0]=='等待发现' else choice
     special=time_shop(im)
     if not special and not shop(im):return
     def available(action):
@@ -392,7 +418,7 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=
     if spell:return spell
     if sell and full and coins==2 and not hand and ('出售随从',0) not in blocked:
         return ('出售随从',(1422,590),(965,205))
-    if not full and not hand and ('刷新酒馆',0) not in blocked:
+    if ('刷新酒馆',0) not in blocked:
         refresh=lit_button(im,('refresh',1143,205,34,26,24,20))
         if refresh:return ('刷新酒馆',refresh,None)
 
@@ -448,6 +474,7 @@ def run(mode,limit):
     sell=(ROOT/'允许卖随从.txt').is_file()
     if play:say('优先购买随从，自动刷新。满场卖最右随从'+('已开启' if sell else '已关闭'))
     idle=IdlePage()
+    discovery_until=0
     started=heartbeat=time.monotonic()
     while True:
         try:
@@ -466,7 +493,7 @@ def run(mode,limit):
                     heartbeat=now+8
                 continue
             blocked={key:until for key,until in blocked.items() if until>now}
-            action=plan(im,play,after,now-upgraded>4,blocked,sell,policy)
+            action=plan(im,play,after,now-upgraded>4,blocked,sell,policy,now<discovery_until)
             if action:idle=IdlePage()
             elif mode in ('play','background','auto'):
                 action=idle.check(win,im,now)
@@ -480,7 +507,7 @@ def run(mode,limit):
                 continue
             name,src,dest=action
             stable=last==(win,action)
-            if name in ('开始','使用手牌','升级酒馆','发现选择') and last and last[0]==win and last[1][0]==name:
+            if name in ('开始','使用手牌','升级酒馆','发现选择','确认发现','刷新酒馆') and last and last[0]==win and last[1][0]==name:
                 stable=near(last[1][1],src) and last[1][2]==dest
             if not stable:
                 last=win,action
@@ -555,6 +582,7 @@ def run(mode,limit):
                 after=False
                 upgraded=-100
                 policy=UpgradePolicy()
+                discovery_until=0
                 blocked.clear()
                 previous=None
                 say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
@@ -566,6 +594,7 @@ def run(mode,limit):
                 count+=1
             if name=='关闭结算' and not after:
                 if not locked:count+=1
+                discovery_until=0
                 blocked.clear()
                 after=True
                 locked=False
@@ -575,7 +604,7 @@ def run(mode,limit):
             previous=action
             prev_at=now
             if attempts>2:
-                delay=3 if name in ('选择英雄','确认英雄') else 20
+                delay=3 if name in ('选择英雄','确认英雄','发现选择','确认发现','刷新酒馆') else 20
                 blocked[key_for(action)]=now+delay
                 say(f'{name}连续两次未确认，跳过此目标 {delay} 秒，继续挂机')
                 previous=None
@@ -583,8 +612,54 @@ def run(mode,limit):
             if name in ('选择英雄','确认英雄'):
                 hero_click(io,win,action,blocked)
                 continue
-            if name in ('刷新酒馆','出售随从'):
-                blocked[key_for(action)]=now+(90 if name=='出售随从' else 40)
+            if name in ('发现选择','确认发现'):
+                fresh=io.capture(win) if io.window()==win else None
+                if fresh is None:continue
+                current=discovery_action(fresh,time.monotonic()<discovery_until,attempts==2)
+                if not current or current[0]!=name:continue
+                point=current[1]
+                if not io.perform(win,point,starting=True):continue
+                say(f'已点击{name} {point}')
+                discovery_until=time.monotonic()+5
+                time.sleep(.65)
+                check=io.capture(win) if io.window()==win else None
+                if check is None:continue
+                follow=discovery_action(check,True)
+                if follow and follow[0]=='确认发现' and name=='发现选择':
+                    if io.perform(win,follow[1],starting=True):
+                        say('发现后已点击蓝色确认 '+str(follow[1]))
+                        previous=follow
+                        attempts=1
+                        time.sleep(.7)
+                elif not follow:
+                    say('发现界面已消失，继续识别')
+                    previous=None
+                elif follow[0]=='发现选择':
+                    box=(430,420,1490,680)
+                    diff=np.abs(np.asarray(fresh.crop(box),float)-np.asarray(check.crop(box))).mean()
+                    if diff>30:
+                        say('发现选项已变化，继续选择')
+                        previous=None
+                    else:say('发现界面仍在，将重新检查确认按钮和其他选项')
+                continue
+            if name=='刷新酒馆':
+                fresh=io.capture(win) if io.window()==win else None
+                if fresh is None:continue
+                current=plan(fresh,play,after,now-upgraded>4,blocked,sell,policy,now<discovery_until)
+                if not current or current[0]!=name or not near(current[1],src):continue
+                balance=money(fresh,False)
+                if not io.perform(win,current[1]):continue
+                say(f'剩余 {balance} 金币，已点击刷新酒馆')
+                time.sleep(1.2)
+                check=io.capture(win) if io.window()==win else None
+                if check is not None and shop(check) and money(check,False)<balance:
+                    say('刷新后金币减少，重新检查商品')
+                    previous=None
+                else:say('刷新扣费未确认，稍后重新检测')
+                blocked[key_for(action)]=time.monotonic()+1.5
+                continue
+            if name=='出售随从':
+                blocked[key_for(action)]=now+90
             if name in BUY and attempts==2:dest=(960,1050)
             if name=='使用手牌' and attempts==2:
                 dest=(1200,598)
