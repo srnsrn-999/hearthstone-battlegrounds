@@ -253,7 +253,54 @@ BUY=('购买随从','时光购买','购买法术')
 def key_for(action):
     return action[0],action[1][0] if action[0] in BUY+('选择英雄',) else 0
 
-def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
+def early_tier(im,point):
+    # One and two stars occupy a single middle row on the tavern badge.
+    x,y=point
+    r,g,b=np.asarray(im.crop((x+79,y-5,x+130,y+39)),dtype=int).transpose(2,0,1)
+    gold=(r>150)&(g>90)&(b<90)&(r>b+90)
+    if gold[:13].sum()>14 or gold[31:].sum()>14:return None
+    if gold[13:31,17:34].sum()>45 and gold.sum()<120:return 1
+    if gold[13:31,:17].sum()>35 and gold[13:31,34:].sum()>35:return 2
+
+def fee_shape(im,point):
+    # Discounted numerals are green, full-price numerals white.
+    x,y=point
+    r,g,b=np.asarray(im.crop((x-19,y-55-19,x+21,y-55+21)),dtype=int).transpose(2,0,1)
+    return (g>170)&((b>160)|(r<100))
+
+class UpgradePolicy:
+    def __init__(self):
+        self.first=None
+        self.last_seen=None
+        self.last_coins=None
+        self.refilled=False
+
+    def observe(self,coins):
+        # A break in regular shopping followed by a refill also handles a
+        # capped discount or two very similar price glyphs.
+        now=time.monotonic()
+        if self.first is not None and self.last_seen is not None:
+            if now-self.last_seen>=5 and coins>self.last_coins:
+                self.refilled=True
+        self.last_seen,self.last_coins=now,coins
+
+    def ready(self,im,point):
+        if early_tier(im,point):return True
+        if self.refilled:return True
+        fee=fee_shape(im,point)
+        if fee.sum()<70:return False
+        if self.first is None:
+            self.first=fee
+            self.since=time.monotonic()
+            say('升 4 本及以上，先买怪，等待升本费用下降一次')
+            return False
+        if time.monotonic()-self.since<5:return False
+        # Compare shapes with a small tolerance for capture jitter.
+        difference=min(np.count_nonzero(self.first ^ np.roll(fee,(i,j),(0,1)))
+                       for i in (-1,0,1) for j in (-1,0,1))
+        return difference>0.14*(self.first.sum()+fee.sum())
+
+def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=None):
     if result(im):return ('关闭结算',(964,661),None)
     if after and locate(im,('quest',738,776,58,41,30,160))[0]<18:
         return ('关闭任务进度',(962,660),None)
@@ -269,6 +316,12 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
     def available(action):
         return key_for(action) not in blocked
 
+    coins=money(im,special)
+    if policy is not None and not special:policy.observe(coins)
+    if not special and can_upgrade and ('升级酒馆',0) not in blocked:
+        point=upgrade_point(im)
+        if point and (policy.ready(im,point) if policy is not None else early_tier(im,point)):
+            return ('升级酒馆',point,None)
     allies=list(board(im))
     full=all((x,590) in allies for x in range(498,1440,154))
     hand=None
@@ -277,7 +330,6 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
         if hand:
             use=('使用手牌',hand,min(allies,key=lambda pt:abs(pt[0]-960),default=(1110,602)))
             if available(use):return use
-    coins=money(im,special)
     if coins<=0:return
     choices=offers(im,special)
     spell=None
@@ -291,9 +343,6 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
             if not full or special:return buy
         elif spell is None:spell=buy
     if special or (coins<3 and spell):return spell
-    if can_upgrade and ('升级酒馆',0) not in blocked:
-        upgrade=upgrade_point(im)
-        if upgrade:return ('升级酒馆',upgrade,None)
     if spell:return spell
     if sell and full and coins==2 and not hand and ('出售随从',0) not in blocked:
         return ('出售随从',(1422,590),(965,205))
@@ -346,6 +395,7 @@ def run(mode,limit):
     last=previous=None
     attempts=0
     prev_at=-100
+    policy=UpgradePolicy()
     upgraded=-100
     blocked={}
     lobby_since=None
@@ -368,7 +418,7 @@ def run(mode,limit):
                     heartbeat=now+8
                 continue
             blocked={key:until for key,until in blocked.items() if until>now}
-            action=plan(im,play,after,now-upgraded>25,blocked,sell)
+            action=plan(im,play,after,now-upgraded>4,blocked,sell,policy)
             if not action or action[0]!='开始':lobby_since=None
             if action and key_for(action) in blocked:action=None
             if not action:
@@ -436,6 +486,7 @@ def run(mode,limit):
                 locked=True
                 after=False
                 upgraded=-100
+                policy=UpgradePolicy()
                 blocked.clear()
                 previous=None
                 say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
@@ -472,7 +523,10 @@ def run(mode,limit):
             if name=='升级酒馆':
                 fresh=io.capture(win) if io.window()==win else None
                 if fresh is None or not shop(fresh) or not near(upgrade_point(fresh),src):continue
+                if not policy.ready(fresh,src):continue
                 im=fresh
+                tier=early_tier(im,src)
+                say(f'准备升到 {tier+1} 本' if tier else '已检测到费用变化或新回合补币，升本按钮可用')
                 say(f'升本第 {attempts} 次，点击位置 {screen(win,*src)}，保持原位')
                 if not io.perform(win,src,upgrade=True):
                     say('光标或窗口变化，已取消升本点击')
@@ -485,6 +539,7 @@ def run(mode,limit):
                     evidence=changed(im,check,action)
                     if evidence:
                         say('升级酒馆后观察到'+evidence)
+                        policy=UpgradePolicy()
                         upgraded=time.monotonic()
                         previous=None
                         break
