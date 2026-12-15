@@ -1,4 +1,4 @@
-"""Background client capture and window-local input. Never move the desktop pointer."""
+﻿"""Background client capture and window-local input. Never move the desktop pointer."""
 from hs_window import u,w,ctypes as c,key,screen,layout,Image
 import time
 g=c.windll.gdi32
@@ -65,13 +65,15 @@ def perform(win,src,dest=None,*,starting=False):
     time.sleep(.32 if starting else .08)
     if window()!=win or not post(h,513,1,pos):return False
     try:
-        time.sleep(.09)
+        time.sleep(.16 if dest else .09)
         if dest:
-            for i in range(1,15):
+            for i in range(1,29):
                 if window()!=win:return False
-                pos=pack(tuple(round(a+(b-a)*i/14) for a,b in zip(src,dest)))
+                pos=pack(tuple(round(a+(b-a)*i/28) for a,b in zip(src,dest)))
                 if not post(h,512,1,pos):return False
                 time.sleep(.025)
+            time.sleep(.22)
     finally:post(h,514,0,pos)
+    if dest:time.sleep(.20)
     if not starting:post(h,512,0,pack((400,746)))
     return True

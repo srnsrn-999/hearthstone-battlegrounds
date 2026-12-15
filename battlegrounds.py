@@ -49,28 +49,69 @@ def shop(im):
         if locate(im,mark)[0]>32:return False
     return True
 
-def affordable(im):
-    r,g,b=np.asarray(im.crop((700,140,845,280)),dtype=int).transpose(2,0,1)
+def upgrade_point(im):
+    score,(x,y)=locate(im,('upgrade',771,206,34,27,52,45))
+    if score>25:return None
+    r,g,b=np.asarray(im.crop((x-72,y-56,x+73,y+58)),dtype=int).transpose(2,0,1)
     green=(g>155)&(g>r+55)&(g>b+55)
-    return all(edge.any(1).sum()>25 for edge in (green[:,:25],green[:,-25:]))
+    if all(edge.any(1).sum()>25 for edge in (green[:,:25],green[:,-25:])):
+        return x,y
 
-def offers(im):
-    # Only cyan outlined portraits with stats on both sides. Skip tavern spells.
+def discover(im):
+    if locate(im,('discover',964,155,101,22,85,80))[0]>28:return
+    r,g,b=np.asarray(im.crop((0,380,1920,626)),dtype=np.int16).transpose(2,0,1)
+    edge=((g>175)&(g>r+50)&(g>b+45)).sum(0)>100
+    runs=np.split(np.flatnonzero(edge),np.flatnonzero(np.diff(np.flatnonzero(edge))>6)+1)
+    bars=[int(np.median(a)) for a in runs if len(a)>=4]
+    choices=[(a+b)//2 for a,b in zip(bars,bars[1:]) if 235<b-a<360]
+    if len(choices)>=2:return min(choices,key=lambda x:abs(x-960)),495
+
+def time_shop(im):
+    return (locate(im,('clock',1040,245,30,25,24,22))[0]<23 and
+            (locate(im,('dragon',965,200,50,44,30,26))[0]<38 or
+             (money(im,True)>0 and not shop(im) and bool(offers(im,True)))))
+
+def money(im,special):
+    count=0
+    for x in range(1364,1699,33):
+        r,g,b=np.asarray(im.crop((x-6,994,x+6,1010))).mean((0,1))
+        if not ((b>65 and b>r+20) if special else (r>158 and g>97 and b<145)):break
+        count+=1
+    return count
+
+def health(r,g,b,x,y):
+    zone=np.s_[y-13:y+19,x+25:x+56]
+    return ((r[zone]>126)&(r[zone]>g[zone]+65)&(r[zone]>b[zone]+55)).sum()>75
+
+def offers(im,special=False):
     r,g,b=np.asarray(im,dtype=np.int16).transpose(2,0,1)
-    cyan=(b>160)&(g>120)&(b>r+65)&(g>r+45)
+    glow=((g>165)&(g>r+48)&(g>b+45)) if special else ((b>160)&(g>120)&(b>r+65)&(g>r+45))
     out=[]
-    for x in range(428,1500,76):
-        if not all(cyan[352:421,x+d-14:x+d+14].any(1).sum()>19 for d in (-66,66)):continue
-        if not all(((r[430:467,x+d-17:x+d+17]>190)&(g[430:467,x+d-17:x+d+17]>185)&(b[430:467,x+d-17:x+d+17]>170)).sum()>15 for d in (-41,41)):continue
-        out.append((x,395))
+    for x in range(421,1500,77):
+        zone=np.s_[309:340,x-21:x+21]
+        if ((r[zone]>75)&(b[zone]>65)&(g[zone]<70)).sum()<180:continue
+        if not all(glow[350:420,x+d-16:x+d+16].any(1).sum()>17 for d in (-66,66)):continue
+        out.append(((x,402),health(r,g,b,x,450)))
     return out
 
+def friendly(im):
+    r,g,b=np.asarray(im,dtype=np.int16).transpose(2,0,1)
+    for x in sorted(range(498,1440,77),key=lambda x:abs(x-960)):
+        if not health(r,g,b,x,638):continue
+        zone=np.s_[619:660,x-60:x-23]
+        if ((r[zone]>165)&(g[zone]>115)&(b[zone]<105)).sum()>34:return x,590
+
 def ready_hand(im):
-    r,g,b=np.asarray(im.crop((510,921,1260,1075)),dtype=int).transpose(2,0,1)
+    r,g,b=np.asarray(im.crop((510,921,1320,1075)),dtype=int).transpose(2,0,1)
     glow=(g>160)&(g>r+65)&(g>b+48)
-    for x in range(75,680,5):
-        if all(glow[:,x+d-14:x+d+14].any(1).sum()>32 for d in (-66,66)):
-            return x+510,1000
+    purple=(r>95)&(b>60)&(g<65)
+    candidates=[]
+    for x in range(78,725,4):
+        left,right=[glow[:,x+d-14:x+d+14].any(1).sum() for d in (-66,66)]
+        badge=purple[:70,x-75:x-33].sum()
+        if min(left,right)>27 or (badge>130 and max(left,right)>28):
+            candidates.append((left+right+min(badge,200)/5,x))
+    if candidates:return max(candidates)[1]+510,1010
 
 def perform(win,src,dest=None,*,starting=False):
     if window()!=win:return False
@@ -81,15 +122,16 @@ def perform(win,src,dest=None,*,starting=False):
     if not u.GetCursorPos(ctypes.byref(cursor)) or (cursor.x,cursor.y)!=pos or window()!=win:return False
     u.mouse_event(2,0,0,0,0)
     try:
-        time.sleep(.15 if starting else .09)
+        time.sleep(.16 if dest or starting else .09)
         if dest:
             target=screen(win,*dest)
-            for i in range(1,15):
+            for i in range(1,29):
                 if window()!=win:return False
-                u.SetCursorPos(*(round(a+(b-a)*i/14) for a,b in zip(pos,target)))
+                u.SetCursorPos(*(round(a+(b-a)*i/28) for a,b in zip(pos,target)))
                 time.sleep(.023)
-            time.sleep(.1)
+            time.sleep(.22)
     finally:u.mouse_event(4,0,0,0,0)
+    if dest:time.sleep(.20)
     if not starting and window()==win:u.SetCursorPos(*screen(win,400,746))
     return True
 
@@ -137,17 +179,48 @@ def plan(im,play=True,after=False,can_upgrade=True):
     if not play:return
     hero=choose(im)
     if hero:return hero
-    if not shop(im):return
+    choice=discover(im)
+    if choice:return ('发现选择',choice,None)
+    special=time_shop(im)
+    if not special and not shop(im):return
     hand=ready_hand(im)
-    if hand:return ('上场',hand,(1110,602))
-    if can_upgrade and affordable(im):return ('升级酒馆',(772,204),None)
-    points=offers(im)
-    if points:return ('购买随从',points[0],(956,978))
+    if hand and not special:return ('使用手牌',hand,friendly(im) or (1110,602))
+    upgrade=None if special or not can_upgrade else upgrade_point(im)
+    if upgrade:return ('升级酒馆',upgrade,None)
+    points=offers(im,special)
+    if not points:return
+    # Favor minions, then spend spare coins on an outlined tavern spell.
+    point,minion=max(points,key=lambda item:item[1])
+    if special:return ('时光购买',point,(927,1032))
+    if minion:return ('购买随从',point,(927,1032))
+    if friendly(im):return ('购买法术',point,(927,1032))
 
 def say(msg):
     line=time.strftime('%H:%M:%S ')+msg
     print(line,flush=True)
     with (ROOT/'战棋日志.txt').open('a',encoding='utf-8') as f:print(line,file=f)
+
+BUY=('购买随从','时光购买','购买法术')
+
+def changed(before,after,action):
+    name,src,_=action
+    if name in BUY:
+        special=name=='时光购买'
+        if money(after,special)<money(before,special):return '可用货币减少'
+        if discover(after):return '进入发现'
+        if not ready_hand(before) and ready_hand(after):return '出现可用手牌'
+        if len(offers(after,special))<len(offers(before,special)):return '高亮商品减少'
+    elif name=='升级酒馆':
+        if money(after,False)<money(before,False):return '可用金币减少'
+        if shop(after) and not upgrade_point(after):return '升本按钮高亮消失'
+    elif name=='使用手牌':
+        if discover(after):return '进入发现'
+        if not ready_hand(after):return '手牌高亮消失'
+        x,y=src
+        box=(x-34,y-30,x+34,y+26)
+        if np.abs(np.asarray(before.crop(box),dtype=float)-np.asarray(after.crop(box))).mean()>38:
+            return '手牌画面变化'
+    return None
 
 def run(mode,limit):
     background=mode=='background'
@@ -186,8 +259,8 @@ def run(mode,limit):
             continue
         name,src,dest=action
         stable=last==(win,action)
-        if name=='开始' and last and last[0]==win and last[1][0]==name:
-            stable=near(last[1][1],src)
+        if name in ('开始','使用手牌','升级酒馆','发现选择') and last and last[0]==win and last[1][0]==name:
+            stable=near(last[1][1],src) and last[1][2]==dest
         if not stable:
             last=win,action
             continue
@@ -238,7 +311,7 @@ def run(mode,limit):
             say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
             if mode=='start':return
             continue
-        if name in ('选择英雄','确认英雄','购买随从','上场','升级酒馆') and not locked:
+        if name in ('选择英雄','确认英雄','购买随从','购买法术','使用手牌','发现选择','时光购买','升级酒馆') and not locked:
             locked=True
             after=False
             count+=1
@@ -247,18 +320,32 @@ def run(mode,limit):
             after=True
             locked=False
         # Reject stalled actions rather than clicking indefinitely.
-        if previous==action:attempts+=1
+        if previous and previous[0]==name and near(previous[1],src):attempts+=1
         else:attempts=1
         previous=action
         if attempts>3:
             say(name+'未确认成功，已停止。后台无响应时请用前台模式。')
             return
+        if name in BUY and attempts>1:
+            dest=(960,1050) if attempts==2 else (895,1008)
+        if name=='使用手牌' and attempts==2:
+            dest=(1200,598)
         if not io.perform(win,src,dest):
             say('窗口变化或输入未成功，暂停并重新检测')
             continue
-        say('已发送操作 '+name+' '+str(src))
-        if name=='升级酒馆':upgraded=now
+        say('已发送操作 '+name+' '+str(src)+(' → '+str(dest) if dest else ''))
         time.sleep(1.5 if dest else 1)
+        if name in BUY+('升级酒馆','使用手牌'):
+            check=io.capture(win) if io.window()==win else None
+            if check is None or io.window()!=win:continue
+            evidence=changed(im,check,action)
+            if evidence:
+                say(name+'后观察到'+evidence)
+                previous=None
+                if name=='升级酒馆':upgraded=time.monotonic()
+            else:
+                say('暂未确认'+name+'生效，将重新识别')
+            continue
         if background:
             check=io.capture(win) if io.window()==win else None
             if check is not None and plan(check,play,after,True)==action:
@@ -276,7 +363,7 @@ if __name__=='__main__':
         if mode not in ('preview','start','auto','play','background'):raise SystemExit('未知模式')
         limit=1
         if mode not in ('start','preview'):
-            print('自动操作有封号风险。', '仅匹配和结算' if mode=='auto' else '自动选择英雄、购买随从、上场、升本和结算')
+            print('自动操作有封号风险。', '仅匹配和结算，不买怪。自动对局请用菜单 9 或 B。' if mode=='auto' else '自动选择英雄、购买、使用手牌、发现、升本、时光酒馆和结算')
             value=sys.argv[2] if len(sys.argv)==3 else input('对局数（0 不限，回车退出）> ').strip()
             if not value:sys.exit()
             if not value.isascii() or not value.isdecimal() or len(value)>9:raise SystemExit('请输入非负整数')
