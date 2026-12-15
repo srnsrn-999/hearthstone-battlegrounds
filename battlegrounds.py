@@ -175,34 +175,60 @@ def hero_highlight(im,x):
     glow=(g>150)&(g>r+48)&(g>b+42)
     return glow[:48,90:250].sum()>160 and max(glow[:,:50].sum(),glow[:,-50:].sum())>300
 
-def choose(im):
+def choose(im,blocked=()):
     if locate(im,('choose',963,134,140,20,22,55))[0]>28:return
-    selected=any(hero_highlight(im,x) for x in HERO_CENTERS)
     score,point=locate(im,('confirm',965,854,62,20,22,36))
     cx,cy=point
     r,g,b=np.asarray(im.crop((cx-56,cy-19,cx+56,cy+19)),dtype=int).transpose(2,0,1)
     blue=((b>185)&(b>r+42)&(g>140)).mean()>.38
-    if selected or blue:
-        if selected and blue and score<38:return ('确认英雄',point,None)
+    # Hover alone can produce a green rim. Only the enabled button confirms selection.
+    if blue:
+        if score<38:return ('确认英雄',point,None)
         return
-    for x in HERO_CENTERS:
+    gray=((abs(r-b)<16)&(abs(g-b)<16)&(r>75)&(r<210)).mean()
+    if gray<.45:return
+    for x in sorted(HERO_CENTERS,key=lambda x:not hero_highlight(im,x)):
+        if ('选择英雄',x) in blocked:continue
         r,g,b=np.asarray(im.crop((x-94,591,x+94,659)),dtype=int).transpose(2,0,1)
         if ((r>75)&(b>75)&(g<r-32)&(g<b-32)).mean()>.35:
             return ('选择英雄',(x,460),None)
 
-def confirm_selection(io,win):
-    deadline=time.monotonic()+3
-    while time.monotonic()<deadline:
-        time.sleep(.13)
+def hero_click(io,win,action,blocked):
+    # Recheck immediately before input, especially if an animation just completed.
+    def read():
         if io.window()!=win:return
         frame=io.capture(win)
-        if frame is None or io.window()!=win:return
-        action=choose(frame)
-        if action and action[0]=='确认英雄':
-            if io.perform(win,action[1]):
-                say('已检测到中间英雄高亮，已点击蓝色确认')
+        if frame is not None and io.window()==win:return choose(frame,blocked)
+
+    current=read()
+    if current!=action:return
+    name,point,_=current
+    if name=='选择英雄':
+        x=point[0]
+        slot=HERO_CENTERS.index(x)+2
+        say(f'选择第 {slot} 位英雄，点击位置 {screen(win,*point)}')
+        # Keep the pointer still after release, as for the lobby start button.
+        if not io.perform(win,point,starting=True):
+            say('选英雄时窗口或鼠标变化，重新定位')
             return
-    say('尚未确认选中状态，等待重新识别，跳过重复选英雄')
+        deadline=time.monotonic()+2.4
+        while time.monotonic()<deadline:
+            time.sleep(.15)
+            current=read()
+            if current and current[0]=='确认英雄':break
+        else:
+            blocked[('选择英雄',x)]=time.monotonic()+5
+            say(f'第 {slot} 位点击后未检测到蓝色确认，仍在选人时尝试中间另一位')
+            return
+    point=current[1]
+    if not io.perform(win,point,starting=True):
+        say('确认点击未发送，将重新识别')
+        return
+    say(f'检测到蓝色确认，已点击 {screen(win,*point)}')
+    time.sleep(.8)
+    current=read()
+    if current and current[0]=='确认英雄':
+        say('确认按钮仍亮，稍后重试确认')
 
 @lru_cache(None)
 def digit(n):
@@ -225,7 +251,7 @@ def price(im,x,minion,special):
 BUY=('购买随从','时光购买','购买法术')
 
 def key_for(action):
-    return action[0],action[1][0] if action[0] in BUY else 0
+    return action[0],action[1][0] if action[0] in BUY+('选择英雄',) else 0
 
 def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
     if result(im):return ('关闭结算',(964,661),None)
@@ -234,7 +260,7 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
     pt=find_start(im)
     if pt:return ('开始',pt,None)
     if not play:return
-    hero=choose(im)
+    hero=choose(im,blocked)
     if hero:return hero
     choice=discover(im)
     if choice:return ('发现选择',choice,None)
@@ -430,9 +456,13 @@ def run(mode,limit):
             previous=action
             prev_at=now
             if attempts>2:
-                blocked[key_for(action)]=now+20
-                say(name+'连续两次未确认，跳过此目标 20 秒，继续挂机')
+                delay=3 if name in ('选择英雄','确认英雄') else 20
+                blocked[key_for(action)]=now+delay
+                say(f'{name}连续两次未确认，跳过此目标 {delay} 秒，继续挂机')
                 previous=None
+                continue
+            if name in ('选择英雄','确认英雄'):
+                hero_click(io,win,action,blocked)
                 continue
             if name in ('刷新酒馆','出售随从'):
                 blocked[key_for(action)]=now+(90 if name=='出售随从' else 40)
@@ -465,10 +495,6 @@ def run(mode,limit):
                 say('窗口变化或输入未成功，暂停并重新检测')
                 continue
             say('已发送操作 '+name+' '+str(src)+(' → '+str(dest) if dest else ''))
-            if name=='选择英雄':
-                confirm_selection(io,win)
-                time.sleep(.6)
-                continue
             time.sleep(1.5 if dest else 1)
             if name in BUY+('使用手牌',):
                 check=io.capture(win) if io.window()==win else None
