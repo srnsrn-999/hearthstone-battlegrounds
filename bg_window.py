@@ -54,7 +54,7 @@ def capture(win):
     dx,dy,sx,sy=layout(W,T)
     return im.transform((1920,1080),Image.Transform.AFFINE,(sx,0,dx,0,sy,dy),Image.Resampling.BICUBIC)
 
-def perform(win,src,dest=None):
+def perform(win,src,dest=None,*,starting=False):
     if window()!=win:return False
     h=win[0]
     def pack(pt):
@@ -62,7 +62,7 @@ def perform(win,src,dest=None):
         return x|(y<<16)
     pos=pack(src)
     if not post(h,512,0,pos):return False
-    time.sleep(.08)
+    time.sleep(.32 if starting else .08)
     if window()!=win or not post(h,513,1,pos):return False
     try:
         time.sleep(.09)
@@ -73,5 +73,5 @@ def perform(win,src,dest=None):
                 if not post(h,512,1,pos):return False
                 time.sleep(.025)
     finally:post(h,514,0,pos)
-    post(h,512,0,pack((400,746)))
+    if not starting:post(h,512,0,pack((400,746)))
     return True
