@@ -161,14 +161,41 @@ def start_match(io,win,src,background):
         if background:break
     return 'failed'
 
+HERO_CENTERS=(784,1156)
+
+def hero_highlight(im,x):
+    r,g,b=np.asarray(im.crop((x-170,280,x+170,570)),dtype=int).transpose(2,0,1)
+    glow=(g>150)&(g>r+48)&(g>b+42)
+    return glow[:48,90:250].sum()>160 and max(glow[:,:50].sum(),glow[:,-50:].sum())>300
+
 def choose(im):
     if locate(im,('choose',963,134,140,20,22,55))[0]>28:return
+    selected=any(hero_highlight(im,x) for x in HERO_CENTERS)
     score,point=locate(im,('confirm',965,854,62,20,22,36))
-    if score<27:return ('确认英雄',point,None)
-    for x in (784,1156):
+    cx,cy=point
+    r,g,b=np.asarray(im.crop((cx-56,cy-19,cx+56,cy+19)),dtype=int).transpose(2,0,1)
+    blue=((b>185)&(b>r+42)&(g>140)).mean()>.38
+    if selected or blue:
+        if selected and blue and score<38:return ('确认英雄',point,None)
+        return
+    for x in HERO_CENTERS:
         r,g,b=np.asarray(im.crop((x-94,591,x+94,659)),dtype=int).transpose(2,0,1)
         if ((r>75)&(b>75)&(g<r-32)&(g<b-32)).mean()>.35:
             return ('选择英雄',(x,460),None)
+
+def confirm_selection(io,win):
+    deadline=time.monotonic()+3
+    while time.monotonic()<deadline:
+        time.sleep(.13)
+        if io.window()!=win:return
+        frame=io.capture(win)
+        if frame is None or io.window()!=win:return
+        action=choose(frame)
+        if action and action[0]=='确认英雄':
+            if io.perform(win,action[1]):
+                say('已检测到中间英雄高亮，已点击蓝色确认')
+            return
+    say('尚未确认选中状态，等待重新识别，跳过重复选英雄')
 
 def plan(im,play=True,after=False,can_upgrade=True):
     if result(im):return ('关闭结算',(964,661),None)
@@ -235,6 +262,7 @@ def run(mode,limit):
     last=previous=None
     attempts=0
     upgraded=-100
+    hero_clicked=False
     started=heartbeat=time.monotonic()
     while True:
         time.sleep(.35)
@@ -307,9 +335,12 @@ def run(mode,limit):
             locked=True
             after=False
             upgraded=-100
+            hero_clicked=False
             previous=None
             say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
             if mode=='start':return
+            continue
+        if name=='选择英雄' and hero_clicked:
             continue
         if name in ('选择英雄','确认英雄','购买随从','购买法术','使用手牌','发现选择','时光购买','升级酒馆') and not locked:
             locked=True
@@ -334,6 +365,11 @@ def run(mode,limit):
             say('窗口变化或输入未成功，暂停并重新检测')
             continue
         say('已发送操作 '+name+' '+str(src)+(' → '+str(dest) if dest else ''))
+        if name=='选择英雄':
+            hero_clicked=True
+            confirm_selection(io,win)
+            time.sleep(.6)
+            continue
         time.sleep(1.5 if dest else 1)
         if name in BUY+('升级酒馆','使用手牌'):
             check=io.capture(win) if io.window()==win else None
