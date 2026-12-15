@@ -113,16 +113,16 @@ def ready_hand(im):
             candidates.append((left+right+min(badge,200)/5,x))
     if candidates:return max(candidates)[1]+510,1010
 
-def perform(win,src,dest=None,*,starting=False):
+def perform(win,src,dest=None,*,starting=False,upgrade=False):
     if window()!=win:return False
     pos=screen(win,*src)
     if not u.SetCursorPos(*pos):return False
-    time.sleep(.32 if starting else .1)
+    time.sleep(.36 if upgrade else .32 if starting else .1)
     cursor=w.POINT()
     if not u.GetCursorPos(ctypes.byref(cursor)) or (cursor.x,cursor.y)!=pos or window()!=win:return False
     u.mouse_event(2,0,0,0,0)
     try:
-        time.sleep(.16 if dest or starting else .09)
+        time.sleep(.18 if upgrade else .16 if dest or starting else .09)
         if dest:
             target=screen(win,*dest)
             for i in range(1,29):
@@ -132,7 +132,7 @@ def perform(win,src,dest=None,*,starting=False):
             time.sleep(.22)
     finally:u.mouse_event(4,0,0,0,0)
     if dest:time.sleep(.20)
-    if not starting and window()==win:u.SetCursorPos(*screen(win,400,746))
+    if not (starting or upgrade) and window()==win:u.SetCursorPos(*screen(win,400,746))
     return True
 
 def near(a,b):
@@ -238,8 +238,12 @@ def changed(before,after,action):
         if not ready_hand(before) and ready_hand(after):return '出现可用手牌'
         if len(offers(after,special))<len(offers(before,special)):return '高亮商品减少'
     elif name=='升级酒馆':
+        # A hover tooltip or a phase change can hide the button without upgrading.
+        if locate(after,('ice',1266,179,32,28,24,20))[0]>32:return None
         if money(after,False)<money(before,False):return '可用金币减少'
-        if shop(after) and not upgrade_point(after):return '升本按钮高亮消失'
+        badge=(840,212,908,270)
+        diff=np.abs(np.asarray(before.crop(badge),dtype=float)-np.asarray(after.crop(badge)))
+        if diff.mean()>18 and shop(after) and not upgrade_point(after):return '酒馆星级标记变化'
     elif name=='使用手牌':
         if discover(after):return '进入发现'
         if not ready_hand(after):return '手牌高亮消失'
@@ -361,6 +365,28 @@ def run(mode,limit):
             dest=(960,1050) if attempts==2 else (895,1008)
         if name=='使用手牌' and attempts==2:
             dest=(1200,598)
+        if name=='升级酒馆':
+            fresh=io.capture(win) if io.window()==win else None
+            if fresh is None or not shop(fresh) or not near(upgrade_point(fresh),src):continue
+            im=fresh
+            say(f'升本第 {attempts} 次，点击位置 {screen(win,*src)}，保持原位')
+            if not io.perform(win,src,upgrade=True):
+                say('光标或窗口变化，已取消升本点击')
+                continue
+            for _ in range(7):
+                time.sleep(.35)
+                if io.window()!=win:break
+                check=io.capture(win)
+                if check is None or io.window()!=win:break
+                evidence=changed(im,check,action)
+                if evidence:
+                    say('升级酒馆后观察到'+evidence)
+                    upgraded=time.monotonic()
+                    previous=None
+                    break
+            else:
+                say('未确认金币或星级变化，重新检测升本按钮')
+            continue
         if not io.perform(win,src,dest):
             say('窗口变化或输入未成功，暂停并重新检测')
             continue
@@ -371,14 +397,13 @@ def run(mode,limit):
             time.sleep(.6)
             continue
         time.sleep(1.5 if dest else 1)
-        if name in BUY+('升级酒馆','使用手牌'):
+        if name in BUY+('使用手牌',):
             check=io.capture(win) if io.window()==win else None
             if check is None or io.window()!=win:continue
             evidence=changed(im,check,action)
             if evidence:
                 say(name+'后观察到'+evidence)
                 previous=None
-                if name=='升级酒馆':upgraded=time.monotonic()
             else:
                 say('暂未确认'+name+'生效，将重新识别')
             continue
