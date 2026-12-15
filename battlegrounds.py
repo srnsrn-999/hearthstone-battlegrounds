@@ -1,4 +1,5 @@
 ﻿from pathlib import Path
+from functools import lru_cache
 import sys,time
 import numpy as np
 from PIL import Image
@@ -50,7 +51,10 @@ def shop(im):
     return True
 
 def upgrade_point(im):
-    score,(x,y)=locate(im,('upgrade',771,206,34,27,52,45))
+    return lit_button(im,('upgrade',771,206,34,27,52,45))
+
+def lit_button(im,mark):
+    score,(x,y)=locate(im,mark)
     if score>25:return None
     r,g,b=np.asarray(im.crop((x-72,y-56,x+73,y+58)),dtype=int).transpose(2,0,1)
     green=(g>155)&(g>r+55)&(g>b+55)
@@ -94,12 +98,15 @@ def offers(im,special=False):
         out.append(((x,402),health(r,g,b,x,450)))
     return out
 
-def friendly(im):
+def board(im):
     r,g,b=np.asarray(im,dtype=np.int16).transpose(2,0,1)
-    for x in sorted(range(498,1440,77),key=lambda x:abs(x-960)):
+    for x in range(498,1440,77):
         if not health(r,g,b,x,638):continue
         zone=np.s_[619:660,x-60:x-23]
-        if ((r[zone]>165)&(g[zone]>115)&(b[zone]<105)).sum()>34:return x,590
+        if ((r[zone]>165)&(g[zone]>115)&(b[zone]<105)).sum()>34:yield x,590
+
+def friendly(im):
+    return min(board(im),key=lambda pt:abs(pt[0]-960),default=None)
 
 def ready_hand(im):
     r,g,b=np.asarray(im.crop((510,921,1320,1075)),dtype=int).transpose(2,0,1)
@@ -197,7 +204,30 @@ def confirm_selection(io,win):
             return
     say('尚未确认选中状态，等待重新识别，跳过重复选英雄')
 
-def plan(im,play=True,after=False,can_upgrade=True):
+@lru_cache(None)
+def digit(n):
+    with Image.open(ROOT/f'bg_price{n}.png') as img:
+        return np.asarray(img.convert('1'))
+
+def price(im,x,minion,special):
+    # Match the white numeral within its coin, allowing small layout shifts.
+    cx=x-(43 if minion else 58)
+    mask=np.asarray(im.crop((cx-20,330,cx+20,370))).min(2)>196
+    windows=np.lib.stride_tricks.sliding_window_view(mask,digit(1).shape)
+    counts=windows.sum((-2,-1))
+    def score(t):
+        return (2*(windows&t).sum((-2,-1))/(counts+t.sum())).max()
+    scores=sorted(((score(digit(n)),n) for n in (1,2,3)),reverse=True)
+    best,n=scores[0]
+    if best>.72 and best-scores[1][0]>.055:return n
+    if minion and not special:return 3
+
+BUY=('购买随从','时光购买','购买法术')
+
+def key_for(action):
+    return action[0],action[1][0] if action[0] in BUY else 0
+
+def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False):
     if result(im):return ('关闭结算',(964,661),None)
     if after and locate(im,('quest',738,776,58,41,30,160))[0]<18:
         return ('关闭任务进度',(962,660),None)
@@ -210,24 +240,48 @@ def plan(im,play=True,after=False,can_upgrade=True):
     if choice:return ('发现选择',choice,None)
     special=time_shop(im)
     if not special and not shop(im):return
-    hand=ready_hand(im)
-    if hand and not special:return ('使用手牌',hand,friendly(im) or (1110,602))
-    upgrade=None if special or not can_upgrade else upgrade_point(im)
-    if upgrade:return ('升级酒馆',upgrade,None)
-    points=offers(im,special)
-    if not points:return
-    # Favor minions, then spend spare coins on an outlined tavern spell.
-    point,minion=max(points,key=lambda item:item[1])
-    if special:return ('时光购买',point,(927,1032))
-    if minion:return ('购买随从',point,(927,1032))
-    if friendly(im):return ('购买法术',point,(927,1032))
+    def available(action):
+        return key_for(action) not in blocked
+
+    allies=list(board(im))
+    full=all((x,590) in allies for x in range(498,1440,154))
+    hand=None
+    if not special:
+        hand=ready_hand(im)
+        if hand:
+            use=('使用手牌',hand,min(allies,key=lambda pt:abs(pt[0]-960),default=(1110,602)))
+            if available(use):return use
+    coins=money(im,special)
+    if coins<=0:return
+    choices=offers(im,special)
+    spell=None
+    for point,minion in choices:
+        cost=price(im,point[0],minion,special)
+        if cost is None or cost>coins:continue
+        name='时光购买' if special else '购买随从' if minion else '购买法术'
+        buy=(name,point,(927,1032))
+        if not available(buy):continue
+        if minion:
+            if not full or special:return buy
+        elif spell is None:spell=buy
+    if special or (coins<3 and spell):return spell
+    if can_upgrade and ('升级酒馆',0) not in blocked:
+        upgrade=upgrade_point(im)
+        if upgrade:return ('升级酒馆',upgrade,None)
+    if spell:return spell
+    if sell and full and coins==2 and not hand and ('出售随从',0) not in blocked:
+        return ('出售随从',(1422,590),(965,205))
+    if not full and not hand and ('刷新酒馆',0) not in blocked:
+        refresh=lit_button(im,('refresh',1143,205,34,26,24,20))
+        if refresh:return ('刷新酒馆',refresh,None)
 
 def say(msg):
     line=time.strftime('%H:%M:%S ')+msg
-    print(line,flush=True)
-    with (ROOT/'战棋日志.txt').open('a',encoding='utf-8') as f:print(line,file=f)
-
-BUY=('购买随从','时光购买','购买法术')
+    try:print(line,flush=True)
+    except (OSError,UnicodeError):pass
+    try:
+        with (ROOT/'战棋日志.txt').open('a',encoding='utf-8') as f:print(line,file=f)
+    except (OSError,UnicodeError):pass
 
 def changed(before,after,action):
     name,src,_=action
@@ -265,158 +319,175 @@ def run(mode,limit):
     locked=after=False
     last=previous=None
     attempts=0
+    prev_at=-100
     upgraded=-100
-    hero_clicked=False
+    blocked={}
+    lobby_since=None
+    sell=(ROOT/'允许卖随从.txt').is_file()
+    if play:say('优先购买随从，自动刷新。满场卖最右随从'+('已开启' if sell else '已关闭'))
     started=heartbeat=time.monotonic()
     while True:
-        time.sleep(.35)
-        now=time.monotonic()
-        if mode in ('start','preview') and now-started>60:
-            say('等待超时，未点击。')
-            return
-        win=io.window()
-        im=io.capture(win) if win else None
-        if im is None or io.window()!=win:
-            last=None
-            if now>=heartbeat:
-                say('等待游戏窗口或有效画面，已暂停')
-                heartbeat=now+8
-            continue
-        action=plan(im,play,after,now-upgraded>25)
-        if not action:
-            last=None
-            if now>=heartbeat:
-                say('等待匹配、战斗或可操作画面')
-                heartbeat=now+15
-            continue
-        name,src,dest=action
-        stable=last==(win,action)
-        if name in ('开始','使用手牌','升级酒馆','发现选择') and last and last[0]==win and last[1][0]==name:
-            stable=near(last[1][1],src) and last[1][2]==dest
-        if not stable:
-            last=win,action
-            continue
-        last=None
-        if mode=='preview':
-            say('预览识别到 '+name+'，屏幕坐标 '+str(screen(win,*src)))
-            return
-        if mode=='start' and name!='开始':continue
-        if name=='开始':
-            if locked:
-                say('仍在大厅或已返回大厅，未确认结算，停止重复匹配。')
+        try:
+            time.sleep(.35)
+            now=time.monotonic()
+            if mode in ('start','preview') and now-started>60:
+                say('等待超时，未点击。')
                 return
-            if limit and count>=limit:
-                say('已回到大厅，达到局数，停止')
-                return
-            outcome=start_match(io,win,src,background)
-            if outcome=='changed':
-                say('点击前窗口或鼠标发生变化，正在重新定位。')
+            win=io.window()
+            im=io.capture(win) if win else None
+            if im is None or io.window()!=win:
+                last=None
+                if now>=heartbeat:
+                    say('等待游戏窗口或有效画面，已暂停')
+                    heartbeat=now+8
                 continue
-            if outcome=='failed':
-                say('开始按钮仍在，未进入匹配，停止。'+('请改用前台模式。' if background else ''))
+            blocked={key:until for key,until in blocked.items() if until>now}
+            action=plan(im,play,after,now-upgraded>25,blocked,sell)
+            if not action or action[0]!='开始':lobby_since=None
+            if action and key_for(action) in blocked:action=None
+            if not action:
+                last=None
+                if now>=heartbeat:
+                    say('等待匹配、战斗或可操作画面')
+                    heartbeat=now+15
+                continue
+            name,src,dest=action
+            stable=last==(win,action)
+            if name in ('开始','使用手牌','升级酒馆','发现选择') and last and last[0]==win and last[1][0]==name:
+                stable=near(last[1][1],src) and last[1][2]==dest
+            if not stable:
+                last=win,action
+                continue
+            last=None
+            if mode=='preview':
+                say('预览识别到 '+name+'，屏幕坐标 '+str(screen(win,*src)))
                 return
-            if outcome=='unknown':
-                say('点击后画面变化，未确认匹配，避免重复点击。')
-                if mode=='start':return
+            if mode=='start' and name!='开始':continue
+            if name=='开始':
+                if locked:
+                    if lobby_since is None:
+                        lobby_since=now
+                        say('再次识别到大厅，等待 15 秒确认是否已返回')
+                    if now-lobby_since<15:continue
+                    locked=False
+                    lobby_since=None
+                if limit and count>=limit:
+                    say('已回到大厅，达到局数，停止')
+                    return
+                outcome=start_match(io,win,src,background)
+                if outcome=='changed':
+                    say('点击前窗口或鼠标发生变化，正在重新定位。')
+                    continue
+                if outcome=='failed':
+                    if mode=='start':
+                        say('开始按钮仍在，未进入匹配')
+                        return
+                    say('开始按钮仍在，15 秒后重新检测匹配')
+                    blocked[key_for(action)]=time.monotonic()+15
+                    continue
+                if outcome=='unknown':
+                    say('点击后画面变化，未确认匹配，避免重复点击。')
+                    if mode=='start':return
+                    previous=None
+                    # Wait for visible confirmation even if the user switched windows.
+                    deadline=time.monotonic()+90
+                    while time.monotonic()<deadline:
+                        time.sleep(.5)
+                        active=io.window()
+                        frame=io.capture(active) if active else None
+                        if frame is None or io.window()!=active:continue
+                        if locate(frame,('queue',970,195,100,24,32,38))[0]<20:
+                            outcome='queue'
+                            break
+                        if choose(frame) or shop(frame) or result(frame):
+                            outcome='game'
+                            break
+                    else:
+                        say('未确认进入对局，继续等待可识别画面')
+                        blocked[key_for(action)]=time.monotonic()+10
+                        continue
+                count+=1
+                locked=True
+                after=False
+                upgraded=-100
+                blocked.clear()
                 previous=None
-                # Wait for visible confirmation even if the user switched windows.
-                deadline=time.monotonic()+90
-                while time.monotonic()<deadline:
-                    time.sleep(.5)
-                    active=io.window()
-                    frame=io.capture(active) if active else None
-                    if frame is None or io.window()!=active:continue
-                    if locate(frame,('queue',970,195,100,24,32,38))[0]<20:
-                        outcome='queue'
-                        break
-                    if choose(frame) or shop(frame) or result(frame):
-                        outcome='game'
+                say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
+                if mode=='start':return
+                continue
+            if name not in ('关闭结算','关闭任务进度') and not locked:
+                locked=True
+                after=False
+                count+=1
+            if name=='关闭结算' and not after:
+                if not locked:count+=1
+                blocked.clear()
+                after=True
+                locked=False
+            # Reject stalled actions rather than clicking indefinitely.
+            if previous and now-prev_at<15 and previous[0]==name and near(previous[1],src):attempts+=1
+            else:attempts=1
+            previous=action
+            prev_at=now
+            if attempts>2:
+                blocked[key_for(action)]=now+20
+                say(name+'连续两次未确认，跳过此目标 20 秒，继续挂机')
+                previous=None
+                continue
+            if name in ('刷新酒馆','出售随从'):
+                blocked[key_for(action)]=now+(90 if name=='出售随从' else 40)
+            if name in BUY and attempts==2:dest=(960,1050)
+            if name=='使用手牌' and attempts==2:
+                dest=(1200,598)
+            if name=='升级酒馆':
+                fresh=io.capture(win) if io.window()==win else None
+                if fresh is None or not shop(fresh) or not near(upgrade_point(fresh),src):continue
+                im=fresh
+                say(f'升本第 {attempts} 次，点击位置 {screen(win,*src)}，保持原位')
+                if not io.perform(win,src,upgrade=True):
+                    say('光标或窗口变化，已取消升本点击')
+                    continue
+                for _ in range(7):
+                    time.sleep(.35)
+                    if io.window()!=win:break
+                    check=io.capture(win)
+                    if check is None or io.window()!=win:break
+                    evidence=changed(im,check,action)
+                    if evidence:
+                        say('升级酒馆后观察到'+evidence)
+                        upgraded=time.monotonic()
+                        previous=None
                         break
                 else:
-                    say('未确认进入对局，已停止。')
-                    return
-            count+=1
-            locked=True
-            after=False
-            upgraded=-100
-            hero_clicked=False
-            previous=None
-            say(f'第 {count} 局，'+('已确认正在搜寻对手' if outcome=='queue' else '已确认进入对局'))
-            if mode=='start':return
-            continue
-        if name=='选择英雄' and hero_clicked:
-            continue
-        if name in ('选择英雄','确认英雄','购买随从','购买法术','使用手牌','发现选择','时光购买','升级酒馆') and not locked:
-            locked=True
-            after=False
-            count+=1
-        if name=='关闭结算' and not after:
-            if not locked:count+=1
-            after=True
-            locked=False
-        # Reject stalled actions rather than clicking indefinitely.
-        if previous and previous[0]==name and near(previous[1],src):attempts+=1
-        else:attempts=1
-        previous=action
-        if attempts>3:
-            say(name+'未确认成功，已停止。后台无响应时请用前台模式。')
-            return
-        if name in BUY and attempts>1:
-            dest=(960,1050) if attempts==2 else (895,1008)
-        if name=='使用手牌' and attempts==2:
-            dest=(1200,598)
-        if name=='升级酒馆':
-            fresh=io.capture(win) if io.window()==win else None
-            if fresh is None or not shop(fresh) or not near(upgrade_point(fresh),src):continue
-            im=fresh
-            say(f'升本第 {attempts} 次，点击位置 {screen(win,*src)}，保持原位')
-            if not io.perform(win,src,upgrade=True):
-                say('光标或窗口变化，已取消升本点击')
+                    say('未确认金币或星级变化，重新检测升本按钮')
                 continue
-            for _ in range(7):
-                time.sleep(.35)
-                if io.window()!=win:break
-                check=io.capture(win)
-                if check is None or io.window()!=win:break
+            if not io.perform(win,src,dest):
+                say('窗口变化或输入未成功，暂停并重新检测')
+                continue
+            say('已发送操作 '+name+' '+str(src)+(' → '+str(dest) if dest else ''))
+            if name=='选择英雄':
+                confirm_selection(io,win)
+                time.sleep(.6)
+                continue
+            time.sleep(1.5 if dest else 1)
+            if name in BUY+('使用手牌',):
+                check=io.capture(win) if io.window()==win else None
+                if check is None or io.window()!=win:continue
                 evidence=changed(im,check,action)
                 if evidence:
-                    say('升级酒馆后观察到'+evidence)
-                    upgraded=time.monotonic()
+                    say(name+'后观察到'+evidence)
                     previous=None
-                    break
-            else:
-                say('未确认金币或星级变化，重新检测升本按钮')
-            continue
-        if not io.perform(win,src,dest):
-            say('窗口变化或输入未成功，暂停并重新检测')
-            continue
-        say('已发送操作 '+name+' '+str(src)+(' → '+str(dest) if dest else ''))
-        if name=='选择英雄':
-            hero_clicked=True
-            confirm_selection(io,win)
-            time.sleep(.6)
-            continue
-        time.sleep(1.5 if dest else 1)
-        if name in BUY+('使用手牌',):
-            check=io.capture(win) if io.window()==win else None
-            if check is None or io.window()!=win:continue
-            evidence=changed(im,check,action)
-            if evidence:
-                say(name+'后观察到'+evidence)
+                else:
+                    say('暂未确认'+name+'生效，将重新识别')
+                continue
+        except (Exception,SystemExit) as exc:
+            if isinstance(exc,SystemExit) and exc.code!='目标在游戏窗口之外，已停止':raise
+            last=None
+            if previous:
+                blocked[key_for(previous)]=time.monotonic()+10
                 previous=None
-            else:
-                say('暂未确认'+name+'生效，将重新识别')
-            continue
-        if background:
-            check=io.capture(win) if io.window()==win else None
-            if check is not None and plan(check,play,after,True)==action:
-                # One extra sample allows for loading and animations.
-                time.sleep(2)
-                if io.window()==win:
-                    check=io.capture(win)
-                    if check is not None and plan(check,play,after,True)==action:
-                        say('后台操作后目标未变化，已暂停操作并退出。请改用前台模式。')
-                        return
+            say(f'操作异常 {type(exc).__name__} {exc}，2 秒后继续识别')
+            time.sleep(2)
 
 if __name__=='__main__':
     try:
