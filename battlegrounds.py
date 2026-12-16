@@ -146,16 +146,16 @@ def ready_hand(im):
             candidates.append((left+right+min(badge,200)/5,x))
     if candidates:return max(candidates)[1]+510,1010
 
-def perform(win,src,dest=None,*,starting=False,upgrade=False):
+def perform(win,src,dest=None,*,starting=False,upgrade=False,refresh=False):
     if window()!=win:return False
     pos=screen(win,*src)
     if not u.SetCursorPos(*pos):return False
-    time.sleep(.36 if upgrade else .32 if starting else .1)
+    time.sleep(.36 if upgrade or refresh else .32 if starting else .1)
     cursor=w.POINT()
     if not u.GetCursorPos(ctypes.byref(cursor)) or (cursor.x,cursor.y)!=pos or window()!=win:return False
     u.mouse_event(2,0,0,0,0)
     try:
-        time.sleep(.18 if upgrade else .16 if dest or starting else .09)
+        time.sleep(.20 if refresh else .18 if upgrade else .16)
         if dest:
             target=screen(win,*dest)
             for i in range(1,29):
@@ -164,8 +164,11 @@ def perform(win,src,dest=None,*,starting=False,upgrade=False):
                 time.sleep(.023)
             time.sleep(.22)
     finally:u.mouse_event(4,0,0,0,0)
-    if dest:time.sleep(.20)
-    if not (starting or upgrade) and window()==win:u.SetCursorPos(*screen(win,400,746))
+    time.sleep(.90 if refresh else .60)
+    if not (starting or upgrade or refresh) and window()==win:
+        # Leave the cursor alone if the user moved it during the pause.
+        if u.GetCursorPos(ctypes.byref(cursor)) and (cursor.x,cursor.y)==(target if dest else pos):
+            u.SetCursorPos(*screen(win,400,746))
     return True
 
 def near(a,b):
@@ -676,13 +679,20 @@ def run(mode,limit):
                 current=plan(fresh,play,after,now-upgraded>4,blocked,sell,policy,now<discovery_until)
                 if not current or current[0]!=name or not near(current[1],src):continue
                 balance=money(fresh,False)
-                if not io.perform(win,current[1]):continue
-                say(f'剩余 {balance} 金币，已点击刷新酒馆')
-                time.sleep(1.2)
-                check=io.capture(win) if io.window()==win else None
-                if check is not None and shop(check) and money(check,False)<balance:
-                    say('刷新后金币减少，重新检查商品')
-                    previous=None
+                if not io.perform(win,current[1],refresh=True):continue
+                say(f'剩余 {balance} 金币，已点击刷新酒馆 {current[1]}，光标保持原位')
+                for _ in range(5):
+                    time.sleep(.32)
+                    if io.window()!=win:break
+                    check=io.capture(win)
+                    if check is None or io.window()!=win:break
+                    # Hover can change the refresh icon. Verify the freeze icon instead.
+                    if locate(check,('ice',1266,179,32,28,24,20))[0]>32:continue
+                    remaining=money(check,False)
+                    if remaining<balance:
+                        say(f'刷新后金币 {balance} → {remaining}，重新检查商品')
+                        previous=None
+                        break
                 else:say('刷新扣费未确认，稍后重新检测')
                 blocked[key_for(action)]=time.monotonic()+1.5
                 continue

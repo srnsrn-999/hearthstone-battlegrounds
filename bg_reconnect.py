@@ -124,11 +124,13 @@ def click_launcher(win,point,background):
         u.mouse_event(2,0,0,0,0)
         try:time.sleep(.15)
         finally:u.mouse_event(4,0,0,0,0)
+        time.sleep(.6)
         return True
     pos=x|(y<<16)
     if not post(h,512,0,pos) or not post(h,513,1,pos):return False
     try:time.sleep(.15)
     finally:post(h,514,0,pos)
+    time.sleep(.6)
     return True
 
 class Recovery:
