@@ -346,8 +346,14 @@ def new_quest(im):
             return True
     return False
 
+def navigation(im):
+    if locate(im,('menu',960,405,98,20,18,24))[0]<22:
+        return ('进入酒馆战棋',(960,405),None)
+    if locate(im,('door',960,873,125,32,18,24))[0]<24:
+        return ('登录点击开始',(960,873),None)
+
 def task_action(im,after):
-    if new_quest(im):name='关闭新任务'
+    if new_quest(im) or locate(im,('daily',965,238,89,19,18,24))[0]<21:name='关闭新任务'
     elif after and locate(im,('quest',738,776,58,41,30,160))[0]<18:name='关闭任务进度'
     else:return
     point=blank_point(im)
@@ -376,6 +382,8 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=
     if result(im):return ('关闭结算',(964,661),None)
     task=task_action(im,after)
     if task:return task
+    nav=navigation(im)
+    if nav:return nav
     pt=find_start(im)
     if pt:return ('开始',pt,None)
     if not play:return
@@ -475,6 +483,11 @@ def run(mode,limit):
     if play:say('优先购买随从，自动刷新。满场卖最右随从'+('已开启' if sell else '已关闭'))
     idle=IdlePage()
     discovery_until=0
+    recovery=None
+    if mode in ('play','auto','background'):
+        from bg_reconnect import Recovery
+        recovery=Recovery(background,say)
+        say('已开启战网自动重连。主动退出游戏前请先按住 F12 停止挂机')
     started=heartbeat=time.monotonic()
     while True:
         try:
@@ -488,10 +501,15 @@ def run(mode,limit):
             if im is None or io.window()!=win:
                 last=None
                 idle=IdlePage()
+                if recovery and not (limit and count>=limit and after):
+                    recovery.missing(now)
                 if now>=heartbeat:
-                    say('等待游戏窗口或有效画面，已暂停')
+                    say('等待游戏窗口或有效画面')
                     heartbeat=now+8
                 continue
+            if recovery:
+                recovery.seen(win,now)
+                if recovery.check_version(win,now):continue
             blocked={key:until for key,until in blocked.items() if until>now}
             action=plan(im,play,after,now-upgraded>4,blocked,sell,policy,now<discovery_until)
             if action:idle=IdlePage()
@@ -516,6 +534,16 @@ def run(mode,limit):
             if mode=='preview':
                 say('预览识别到 '+name+'，屏幕坐标 '+str(screen(win,*src)))
                 return
+            if name in ('登录点击开始','进入酒馆战棋'):
+                if mode=='start':continue
+                fresh=io.capture(win) if io.window()==win else None
+                if fresh is None or navigation(fresh)!=action or task_action(fresh,after):continue
+                if io.perform(win,src,starting=True):
+                    say('重连导航，已点击 '+name)
+                    blocked[key_for(action)]=time.monotonic()+6
+                    previous=None
+                    idle=IdlePage()
+                continue
             if name in ('关闭新任务','关闭任务进度','页面停滞点空白'):
                 fresh=io.capture(win) if io.window()==win else None
                 if fresh is None:continue
@@ -524,7 +552,7 @@ def run(mode,limit):
                 idle=IdlePage()
                 if io.perform(win,src):
                     say(name+'，已点空白处 '+str(src))
-                    blocked[key_for(action)]=time.monotonic()+5
+                    blocked[key_for(action)]=time.monotonic()+2
                     time.sleep(1)
                 continue
             if mode=='start' and name!='开始':continue
@@ -564,7 +592,7 @@ def run(mode,limit):
                         if locate(frame,('queue',970,195,100,24,32,38))[0]<20:
                             outcome='queue'
                             break
-                        if new_quest(frame):
+                        if task_action(frame,after) or navigation(frame):
                             outcome='task'
                             break
                         if choose(frame) or shop(frame) or result(frame):

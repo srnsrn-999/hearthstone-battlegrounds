@@ -30,7 +30,7 @@ def window():
         if u.GetClientRect(h,c.byref(r)) and r.bottom>=480 and r.right>=max(640,1.25*r.bottom):
             return h,0,0,r.right,r.bottom
 
-def capture(win):
+def capture(win,*,raw=False):
     h,_,_,W,T=win
     dc=getdc(h)
     if not dc:return None
@@ -51,6 +51,7 @@ def capture(win):
         if mem:free(mem)
         release(h,dc)
     if im.resize((16,10)).convert('L').getextrema()[1]<35:return None
+    if raw:return im
     dx,dy,sx,sy=layout(W,T)
     return im.transform((1920,1080),Image.Transform.AFFINE,(sx,0,dx,0,sy,dy),Image.Resampling.BICUBIC)
 
