@@ -134,7 +134,7 @@ def board(im):
 def friendly(im):
     return min(board(im),key=lambda pt:abs(pt[0]-960),default=None)
 
-def ready_hand(im):
+def ready_cards(im):
     r,g,b=np.asarray(im.crop((510,921,1320,1075)),dtype=int).transpose(2,0,1)
     glow=(g>160)&(g>r+65)&(g>b+48)
     purple=(r>95)&(b>60)&(g<65)
@@ -144,7 +144,36 @@ def ready_hand(im):
         badge=purple[:70,x-75:x-33].sum()
         if min(left,right)>27 or (badge>130 and max(left,right)>28):
             candidates.append((left+right+min(badge,200)/5,x))
-    if candidates:return max(candidates)[1]+510,1010
+    # Adjacent samples often describe the same glowing card.
+    centers=[]
+    for _,x in sorted(candidates,reverse=True):
+        if all(abs(x-other)>=105 for other in centers):
+            centers.append(x)
+            yield x+510,1010
+
+def ready_hand(im):
+    return next(ready_cards(im),None)
+
+def hand_action(im,allies,blocked):
+    targets=sorted(allies,key=lambda pt:abs(pt[0]-960)) or [(1110,602)]
+    for src in ready_cards(im):
+        for dest in targets:
+            if any(k[0]=='手牌目标' and abs(k[1]-src[0])<50 and k[2]==dest for k in blocked):
+                continue
+            return '使用手牌',src,dest
+
+def remember_target(blocked,action):
+    _,src,dest=action
+    blocked['手牌目标',src[0],dest]=time.monotonic()+45
+
+def same_card(before,after,src):
+    # Compare the art at the original slot even if a different card now glows brighter.
+    x,y=src
+    original=np.asarray(before.crop((x-34,y-30,x+34,y+26)),dtype=np.int16)
+    for dx in (0,-4,4,-8,8):
+        current=np.asarray(after.crop((x-34+dx,y-30,x+34+dx,y+26)),dtype=np.int16)
+        if np.abs(original-current).mean()<38:return True
+    return False
 
 def perform(win,src,dest=None,*,starting=False,upgrade=False,refresh=False):
     if window()!=win:return False
@@ -407,12 +436,9 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=
             return ('升级酒馆',point,None)
     allies=list(board(im))
     full=all((x,590) in allies for x in range(498,1440,154))
-    hand=None
     if not special:
-        hand=ready_hand(im)
-        if hand:
-            use=('使用手牌',hand,min(allies,key=lambda pt:abs(pt[0]-960),default=(1110,602)))
-            if available(use):return use
+        use=hand_action(im,allies,blocked)
+        if use:return use
     if coins<=0:return
     choices=offers(im,special)
     spell=None
@@ -427,7 +453,7 @@ def plan(im,play=True,after=False,can_upgrade=True,blocked=(),sell=False,policy=
         elif spell is None:spell=buy
     if special or (coins<3 and spell):return spell
     if spell:return spell
-    if sell and full and coins==2 and not hand and ('出售随从',0) not in blocked:
+    if sell and full and coins==2 and ('出售随从',0) not in blocked and not ready_hand(im):
         return ('出售随从',(1422,590),(965,205))
     if ('刷新酒馆',0) not in blocked:
         refresh=lit_button(im,('refresh',1143,205,34,26,24,20))
@@ -459,10 +485,7 @@ def changed(before,after,action):
     elif name=='使用手牌':
         if discover(after):return '进入发现'
         if not ready_hand(after):return '手牌高亮消失'
-        x,y=src
-        box=(x-34,y-30,x+34,y+26)
-        if np.abs(np.asarray(before.crop(box),dtype=float)-np.asarray(after.crop(box))).mean()>38:
-            return '手牌画面变化'
+        if not same_card(before,after,src):return '手牌画面变化'
     return None
 
 def run(mode,limit):
@@ -699,8 +722,6 @@ def run(mode,limit):
             if name=='出售随从':
                 blocked[key_for(action)]=now+90
             if name in BUY and attempts==2:dest=(960,1050)
-            if name=='使用手牌' and attempts==2:
-                dest=(1200,598)
             if name=='升级酒馆':
                 fresh=io.capture(win) if io.window()==win else None
                 if fresh is None or not shop(fresh) or not near(upgrade_point(fresh),src):continue
@@ -727,15 +748,31 @@ def run(mode,limit):
                 else:
                     say('未确认金币或星级变化，重新检测升本按钮')
                 continue
+            if name=='使用手牌':
+                # A failed target must not trigger the generic all-hand cooldown.
+                previous=None
+                fresh=io.capture(win) if io.window()==win else None
+                if fresh is None or discover(fresh) or not shop(fresh):continue
+                current=hand_action(fresh,list(board(fresh)),blocked)
+                if not current or not near(current[1],src) or current[2]!=dest:continue
+                im=fresh
             if not io.perform(win,src,dest):
                 say('窗口变化或输入未成功，暂停并重新检测')
                 continue
             say('已发送操作 '+name+' '+str(src)+(' → '+str(dest) if dest else ''))
+            if name=='使用手牌':remember_target(blocked,action)
             time.sleep(1.5 if dest else 1)
             if name in BUY+('使用手牌',):
                 check=io.capture(win) if io.window()==win else None
                 if check is None or io.window()!=win:continue
                 evidence=changed(im,check,action)
+                if name=='使用手牌':
+                    if evidence and (evidence=='进入发现' or not same_card(im,check,src)):
+                        for k in list(blocked):
+                            if k[0]=='手牌目标' and abs(k[1]-src[0])<50:del blocked[k]
+                    elif not evidence:
+                        say(f'手牌仍在，跳过已试目标 {dest}，继续检查其他随从和手牌')
+                        continue
                 if evidence:
                     say(name+'后观察到'+evidence)
                     previous=None
