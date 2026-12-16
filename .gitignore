@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.log
+*.zip
+*.bak
+*.tmp
+.env
+.env.*
+战棋日志.txt
+允许卖随从.txt
+定位检查.png
+备份-*/
+旧版备份-*/
+*修复前-*/
+战棋改版前-*/
